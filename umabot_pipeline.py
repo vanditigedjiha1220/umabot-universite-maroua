@@ -22,7 +22,6 @@ import re
 import numpy as np
 import pandas as pd
 
-from intent_classifier import IntentClassifier
 from modules_specialises import recommander_cite, recommander_filieres
 from rag_engine import UMaBotRAG
 
@@ -136,6 +135,8 @@ class UMaBotPipeline:
     ):
         self.manifest_lookup = load_manifest_lookup()
         if classifier_backend == "transformer":
+            from intent_classifier import IntentClassifier
+
             self.classifier = (
                 IntentClassifier(confidence_threshold=confidence_threshold)
                 if load_classifier
