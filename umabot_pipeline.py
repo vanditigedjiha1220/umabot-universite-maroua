@@ -435,6 +435,39 @@ class UMaBotPipeline:
             question,
             flags=re.IGNORECASE,
         )
+        wants_enspm_director = (
+            re.search(
+                r"\b(?:nom|qui)\b.{0,50}\b(?:directeur|directrice)\b|"
+                r"\b(?:directeur|directrice)\b.{0,50}\b(?:nom|qui)\b",
+                question,
+                flags=re.IGNORECASE,
+            )
+            and re.search(r"\b(?:enspm|polytechnique)\b", question, flags=re.IGNORECASE)
+        )
+        if wants_enspm_director:
+            for passage in passages:
+                match = re.search(
+                    r"\bENSPM\s+(Pr\.?|Professeur|Dr\.?)\s+"
+                    r"([A-Z][\wÀ-ÿ'’-]+(?:\s+[A-Z][\wÀ-ÿ'’-]+){1,3})"
+                    r"\s+Directeur de l['’].cole Nationale Sup.rieure Polytechnique",
+                    passage["text"],
+                    flags=re.IGNORECASE,
+                )
+                if match:
+                    return {
+                        "question": question,
+                        "answer": (
+                            "Le directeur de l'École Nationale Supérieure Polytechnique "
+                            f"de Maroua est {match.group(1)} {match.group(2)}. "
+                            f"**[{passage['doc_id']}]**"
+                        ),
+                        "answered_from_corpus": True,
+                        "needs_escalation": False,
+                        "max_dense_score": max_dense,
+                        "sources": self.rag.deduplicate_sources(passages),
+                        "contexts": [p["text"] for p in passages],
+                    }
+
         if wants_rector_name:
             for passage in passages:
                 match = re.search(
