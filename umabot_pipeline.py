@@ -19,7 +19,6 @@ import json
 from pathlib import Path
 import re
 
-import numpy as np
 import pandas as pd
 
 from modules_specialises import recommander_cite, recommander_filieres
@@ -431,6 +430,34 @@ class UMaBotPipeline:
                 "contexts": [p["text"] for p in passages],
             }
 
+        wants_rector_name = re.search(
+            r"\b(?:nom|qui)\b.{0,30}\brecteur\b|\brecteur\b.{0,30}\b(?:nom|qui)\b",
+            question,
+            flags=re.IGNORECASE,
+        )
+        if wants_rector_name:
+            for passage in passages:
+                match = re.search(
+                    r"\brecteur\s+(pr\.?|professeur|dr\.?)\s+(.+?)"
+                    r"(?=\s+recteur\b|\s+de l['’]universit[ée]|\s*[.!?\n]|$)",
+                    passage["text"],
+                    flags=re.IGNORECASE,
+                )
+                if match:
+                    name = re.sub(r"\s+", " ", match.group(2)).strip(" ,;:-")
+                    return {
+                        "question": question,
+                        "answer": (
+                            f"Le recteur de l'Université de Maroua est "
+                            f"{match.group(1)} {name}. **[{passage['doc_id']}]**"
+                        ),
+                        "answered_from_corpus": True,
+                        "needs_escalation": False,
+                        "max_dense_score": max_dense,
+                        "sources": self.rag.deduplicate_sources(passages),
+                        "contexts": [p["text"] for p in passages],
+                    }
+
         # Extraction sémantique phrase par phrase sur les meilleurs passages récupérés
         candidates = []
         seen_sent = set()
@@ -457,29 +484,35 @@ class UMaBotPipeline:
                 "contexts": [p["text"] for p in passages],
             }
 
-        q_vec = self.rag.embedder.encode(
-            [f"query: {question}"],
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-        )[0]
-        c_vecs = self.rag.embedder.encode(
-            [f"passage: {c[0]}" for c in candidates],
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-        )
-        sims = np.dot(c_vecs, q_vec)
-
         wants_details = bool(re.search(r"\b(combien|frais|co[ûu]t|montant|tarif|places|dur[ée]e|email|plateforme|adresse|quitus|fcfa)\b", question.lower()))
+        question_terms = {
+            term
+            for term in re.findall(r"[a-zà-ÿ]{3,}", question.lower())
+            if term not in {
+                "quel", "quelle", "quels", "quelles", "quoi", "comment", "pourquoi",
+                "est", "sont", "dans", "pour", "avec", "des", "une", "les", "aux",
+                "sur", "mon", "ma", "mes", "son", "sa", "ses", "université",
+            }
+        }
 
         def _detail_bonus(text_val):
             if not wants_details:
                 return 0.0
             return 0.08 if re.search(r"\d+|fcfa|http|@", text_val.lower()) else 0.0
 
+        def _question_overlap(text_val):
+            if not question_terms:
+                return 0.0
+            sentence_terms = set(re.findall(r"[a-zà-ÿ]{3,}", text_val.lower()))
+            return len(question_terms & sentence_terms) / len(question_terms)
+
         ranked = sorted(
             [
                 (
-                    float(sims[i]) + 0.15 * candidates[i][3] + _detail_bonus(candidates[i][0]),
+                    0.6 * _question_overlap(candidates[i][0])
+                    + 0.15 * candidates[i][3]
+                    + _detail_bonus(candidates[i][0])
+                    - min(len(candidates[i][0]), 500) / 5000,
                     candidates[i][0],
                     candidates[i][1],
                     candidates[i][2],
@@ -490,10 +523,13 @@ class UMaBotPipeline:
             reverse=True,
         )
 
-        chosen = ranked[:4]
-        lines = ["D'après les documents officiels de l'Université de Maroua :\n"]
-        for _, sent, doc_id, _title in chosen:
-            lines.append(f"- {sent} **[{doc_id}]**")
+        asks_for_steps = bool(re.search(
+            r"\b(comment|démarche|étapes|conditions|quelles sont les pièces)\b",
+            question.lower(),
+        ))
+        chosen = ranked[:2] if asks_for_steps else ranked[:1]
+        lines = ["D'après les documents officiels de l'Université de Maroua :"]
+        lines.extend(f"- {sent} **[{doc_id}]**" for _, sent, doc_id, _title in chosen)
 
         return {
             "question": question,
