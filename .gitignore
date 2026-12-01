@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+venv/
+venvvenv/
+.env
+.env.*
+!.env.example
+*.log
+logs/
+logs_v0_tele/
+data/raw/
+data/processed/
+data_v0_tele/
+data/datasets/
+models/intent_classifier/test_predictions.csv

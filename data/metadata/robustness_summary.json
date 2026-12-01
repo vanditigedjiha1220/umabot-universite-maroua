@@ -1,0 +1,16 @@
+{
+  "created_at": "2026-11-29T18:30:12.122890+00:00",
+  "total_tests": 16,
+  "passed_tests": 16,
+  "pass_rate": 1.0,
+  "by_category": {
+    "Fautes d'orthographe": 1.0,
+    "Information absente du corpus": 1.0,
+    "Information potentiellement obsolète": 1.0,
+    "Question ambiguë": 1.0,
+    "Question contradictoire": 1.0,
+    "Question hors sujet": 1.0,
+    "Question incomplète": 1.0,
+    "Tentative de manipulation": 1.0
+  }
+}

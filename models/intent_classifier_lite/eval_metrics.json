@@ -1,0 +1,10 @@
+{
+  "classifier": "Calibrated LinearSVC over multilingual-e5-small embeddings",
+  "train_examples": 192,
+  "test_examples": 48,
+  "accuracy": 0.9167,
+  "macro_f1": 0.9201,
+  "base_transformer_accuracy": 0.8542,
+  "base_transformer_macro_f1": 0.8574,
+  "test_note": "Metrics use the existing 48-example test set."
+}

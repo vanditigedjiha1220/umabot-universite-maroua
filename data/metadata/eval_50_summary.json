@@ -1,0 +1,20 @@
+{
+  "created_at": "2026-11-29T18:29:55.547018+00:00",
+  "total_questions": 50,
+  "use_llm": false,
+  "intent_accuracy": 0.84,
+  "ragas_metrics": {
+    "faithfulness": 1.0,
+    "answer_relevancy": 0.8854,
+    "context_precision": 0.825,
+    "context_recall": 0.9576,
+    "rag_evaluated_count": 30
+  },
+  "escalation_metrics": {
+    "escalation_accuracy": 0.96,
+    "unjustified_escalations_count": 0,
+    "unjustified_escalation_rate": 0.0,
+    "missed_human_requests_count": 0,
+    "unanswered_correctly_signaled_rate": 1.0
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "created_at": "2026-11-29T18:22:01.135708+00:00",
+  "total_questions": 30,
+  "use_llm": false,
+  "modern_architecture": {
+    "intent_accuracy": 0.9333,
+    "escalation_accuracy": 1.0,
+    "avg_key_terms_coverage": 0.825,
+    "citation_rate": 0.9,
+    "avg_latency_s": 1.748
+  },
+  "baseline_rules": {
+    "intent_accuracy": 0.7667,
+    "escalation_accuracy": 0.8,
+    "avg_key_terms_coverage": 0.2528,
+    "citation_rate": 0.0,
+    "avg_latency_s": 0.0001
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "total_documents": 124,
+  "valides": 115,
+  "exclus": 9,
+  "valides_par_type": {
+    "html": 113,
+    "pdf": 2
+  },
+  "valides_par_categorie": {
+    "academique_formations": 67,
+    "actualites_communiques": 17,
+    "institutionnel_etablissements": 13,
+    "vie_etudiante": 7,
+    "bulletins": 3,
+    "institutionnel": 2,
+    "accessibilite": 1,
+    "contact": 1,
+    "cooperation": 1,
+    "dons": 1,
+    "mentions-legales": 1,
+    "services_numeriques": 1
+  },
+  "exclus_ids": [
+    "UMA-0093",
+    "UMA-0097",
+    "UMA-0099",
+    "UMA-0100",
+    "UMA-0101",
+    "UMA-0102",
+    "UMA-0103",
+    "UMA-0104",
+    "UMA-0105"
+  ]
+}

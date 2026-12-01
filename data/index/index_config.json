@@ -1,0 +1,10 @@
+{
+  "created_at": "2026-11-29T08:37:14.526762+00:00",
+  "embedding_model": "intfloat/multilingual-e5-small",
+  "query_prefix": "query: ",
+  "passage_prefix": "passage: ",
+  "dimension": 384,
+  "num_chunks": 369,
+  "similarity_metric": "cosine_inner_product",
+  "source_file": "data/metadata/chunks.jsonl"
+}

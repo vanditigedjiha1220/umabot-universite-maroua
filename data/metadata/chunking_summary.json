@@ -1,0 +1,13 @@
+{
+  "chunk_size": 1200,
+  "chunk_overlap": 200,
+  "only_validated": true,
+  "documents_in_manifest": 124,
+  "documents_exclus": 9,
+  "documents_traitees": 115,
+  "documents_sans_texte": 0,
+  "documents_dupliques": 0,
+  "chunks_crees": 369,
+  "chunk_chars_total": 339319,
+  "source_chars_total": 288790
+}
