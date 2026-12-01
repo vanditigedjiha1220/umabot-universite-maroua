@@ -1,0 +1,65 @@
+[
+  {
+    "file": "UMA-0097_appel-candidatures-doctorat-phd-uma-2026-2027.pdf",
+    "method": "ocr",
+    "text_chars": 6496,
+    "text_file": "data/processed/text_pdf/UMA-0097_appel-candidatures-doctorat-phd-uma-2026-2027.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0098_bulletin-recherche-cooperation-uma-n3-2023.pdf",
+    "method": "native",
+    "text_chars": 98740,
+    "text_file": "data/processed/text_pdf/UMA-0098_bulletin-recherche-cooperation-uma-n3-2023.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0099_communique-26-00582-admission-ingenieur-enspm-juillet-2026.pdf",
+    "method": "ocr",
+    "text_chars": 29524,
+    "text_file": "data/processed/text_pdf/UMA-0099_communique-26-00582-admission-ingenieur-enspm-juillet-2026.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0100_1ere-annee-esnpm-dd6e76db.pdf",
+    "method": "ocr",
+    "text_chars": 13666,
+    "text_file": "data/processed/text_pdf/UMA-0100_1ere-annee-esnpm-dd6e76db.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0101_3eme-annee-enspm-85d72dd6.pdf",
+    "method": "ocr",
+    "text_chars": 8699,
+    "text_file": "data/processed/text_pdf/UMA-0101_3eme-annee-enspm-85d72dd6.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0102_3eme-annee-lsi-7031296d.pdf",
+    "method": "ocr",
+    "text_chars": 3355,
+    "text_file": "data/processed/text_pdf/UMA-0102_3eme-annee-lsi-7031296d.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0103_appel-a-candidatures-call-for-applications-selection-en-2e-a-156797ab.pdf",
+    "method": "ocr",
+    "text_chars": 3049,
+    "text_file": "data/processed/text_pdf/UMA-0103_appel-a-candidatures-call-for-applications-selection-en-2e-a-156797ab.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0104_resultats-ensmip-premiere-annee-5-ans-d2020185.pdf",
+    "method": "ocr",
+    "text_chars": 6842,
+    "text_file": "data/processed/text_pdf/UMA-0104_resultats-ensmip-premiere-annee-5-ans-d2020185.txt",
+    "status": "ok"
+  },
+  {
+    "file": "UMA-0105_resultats-uma-sciences-bio-medico-sanitaires-l1-2026-5ff5dc80.pdf",
+    "method": "ocr",
+    "text_chars": 4237,
+    "text_file": "data/processed/text_pdf/UMA-0105_resultats-uma-sciences-bio-medico-sanitaires-l1-2026-5ff5dc80.txt",
+    "status": "ok"
+  }
+]

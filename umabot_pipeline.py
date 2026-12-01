@@ -59,6 +59,23 @@ def load_manifest_lookup(manifest_path=MANIFEST_PATH):
     return lookup
 
 
+def enrich_doc_ids(doc_ids, manifest_lookup):
+    enriched = []
+    for doc_id in doc_ids:
+        if doc_id in manifest_lookup:
+            enriched.append(dict(manifest_lookup[doc_id]))
+        else:
+            enriched.append({
+                "doc_id": doc_id,
+                "title": f"Document officiel {doc_id}",
+                "url": "https://www.univ-maroua.cm",
+                "category": "officiel",
+                "score": 1.0,
+                "dense_score": 1.0,
+            })
+    return enriched
+
+
 GREETING_PATTERN = re.compile(
     r"^(?:"
     r"(?:salut|slt|bonjour|bjr|bonsoir|bsr|coucou|hello|hi|hey|yo)"
@@ -162,20 +179,7 @@ class UMaBotPipeline:
             raise ValueError(f"Unknown classifier backend: {classifier_backend}")
 
     def _enrich_doc_ids(self, doc_ids):
-        enriched = []
-        for doc_id in doc_ids:
-            if doc_id in self.manifest_lookup:
-                enriched.append(dict(self.manifest_lookup[doc_id]))
-            else:
-                enriched.append({
-                    "doc_id": doc_id,
-                    "title": f"Document officiel {doc_id}",
-                    "url": "https://www.univ-maroua.cm",
-                    "category": "officiel",
-                    "score": 1.0,
-                    "dense_score": 1.0,
-                })
-        return enriched
+        return enrich_doc_ids(doc_ids, self.manifest_lookup)
 
     def answer(self, question, top_k=5, use_llm=True, log_event=True):
         clean_q = str(question or "").strip()

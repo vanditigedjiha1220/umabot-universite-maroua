@@ -23,8 +23,10 @@ from modules_specialises import (
 from rag_engine import DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL
 from umabot_pipeline import (
     UMaBotPipeline,
+    enrich_doc_ids,
     log_escalation,
     log_feedback,
+    load_manifest_lookup,
 )
 
 
@@ -93,12 +95,21 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 @st.cache_resource(show_spinner="Chargement du service d'information...")
 def get_pipeline():
-    return UMaBotPipeline(load_rag=True, load_classifier=True, classifier_backend="compact")
+    return UMaBotPipeline(
+        load_rag=True,
+        load_classifier=True,
+        classifier_backend="compact",
+    )
 
 
 @st.cache_resource
 def get_baseline():
     return RuleBasedBaseline()
+
+
+@st.cache_data
+def get_manifest():
+    return load_manifest_lookup()
 
 
 def check_ollama_status():
@@ -123,7 +134,7 @@ def load_json_safe(path):
 def render_sources(sources):
     if not sources:
         return
-    with st.expander(f"📚 Sources officielles citées ({len(sources)})", expanded=False):
+    with st.expander(f"Sources officielles citées ({len(sources)})", expanded=False):
         for src in sources:
             doc_id = src.get("doc_id", "N/A")
             title = src.get("title", "Document officiel")
@@ -142,7 +153,7 @@ def render_sources(sources):
 def render_contexts(contexts):
     if not contexts:
         return
-    with st.expander(f"🔍 Extraits documentaires utilisés ({len(contexts)} passages)", expanded=False):
+    with st.expander(f" Extraits documentaires utilisés ({len(contexts)} passages)", expanded=False):
         for idx, ctx in enumerate(contexts, start=1):
             st.markdown(f"**Passage {idx}**")
             st.text(ctx[:900] + ("..." if len(ctx) > 900 else ""))
@@ -278,9 +289,6 @@ def main():
             "**Confidentialité** : ne saisissez ni mot de passe ni donnée bancaire."
         )
 
-    pipeline = get_pipeline()
-    baseline = get_baseline()
-
     tab_chat, tab_orient, tab_eval, tab_human = st.tabs([
         "Assistant",
         "Orientation",
@@ -331,7 +339,7 @@ def main():
                                 st.success("Signalement enregistré dans logs/feedback.jsonl.")
                     with col_fb3:
                         if meta.get("needs_escalation"):
-                            with st.popover("🧑‍💼 Demander un agent humain"):
+                            with st.popover("🧑 Demander un agent humain"):
                                 esc_service = st.selectbox(
                                     "Service destinataire",
                                     ESCALATION_SERVICES,
@@ -368,7 +376,7 @@ def main():
                     if meta.get("needs_escalation"):
                         st.info(
                             "Cette requête nécessite ou peut bénéficier d'un suivi humain. "
-                            "Utilisez **🧑‍💼 Demander un agent humain** ci-dessus, l'onglet **🧑‍💼 Escalade humaine**, "
+                            "Utilisez **🧑 Demander un agent humain** ci-dessus, l'onglet **🧑‍💼 Escalade humaine**, "
                             "ou contactez `rectorat@univ-maroua.cm`."
                         )
 
@@ -376,6 +384,8 @@ def main():
         query_to_run = user_input or st.session_state.pending_question
         if query_to_run:
             st.session_state.pending_question = None
+            pipeline = get_pipeline()
+            baseline = get_baseline() if compare_baseline else None
             handle_user_query(query_to_run, pipeline, baseline, use_llm, top_k, compare_baseline)
             st.rerun()
 
@@ -413,7 +423,7 @@ def main():
             }
             res_fil = recommander_filieres(prompt_map[serie_choice])
             st.markdown(res_fil["answer"])
-            render_sources(pipeline._enrich_doc_ids(res_fil["sources"]))
+            render_sources(enrich_doc_ids(res_fil["sources"], get_manifest()))
 
         with col_c:
             st.markdown("### 2. Orientation logement & cité universitaire selon l'établissement")
@@ -424,7 +434,7 @@ def main():
             )
             res_cite = recommander_cite(f"Où me loger pour étudier à {est_choice} ?")
             st.markdown(res_cite["answer"])
-            render_sources(pipeline._enrich_doc_ids(res_cite["sources"]))
+            render_sources(enrich_doc_ids(res_cite["sources"], get_manifest()))
 
     # =========================================================================
     # ONGLET 3 : EVALUATION & COMPARAISON SCIENTIFIQUE
@@ -452,7 +462,7 @@ def main():
         st.divider()
 
         if cmp_summary:
-            st.markdown("### ⚔️ Comparaison : Architecture Moderne (Transformer + RAG) vs Baseline Règles (30 questions)")
+            st.markdown("### Comparaison : Architecture Moderne (Transformer + RAG) vs Baseline Règles (30 questions)")
             mod = cmp_summary["modern_architecture"]
             bas = cmp_summary["baseline_rules"]
             comp_table = pd.DataFrame([
@@ -532,7 +542,7 @@ def main():
                     st.dataframe(pd.read_csv(e50_csv), hide_index=True, width="stretch")
 
         if rob_summary:
-            st.markdown("### 🛡️ Tests de robustesse (16 scénarios, 8 catégories)")
+            st.markdown("###  Tests de robustesse (16 scénarios, 8 catégories)")
             rob_df = pd.DataFrame([
                 {"Catégorie de robustesse": k, "Taux de réussite": f"{v:.0%}"}
                 for k, v in rob_summary["by_category"].items()
@@ -547,7 +557,7 @@ def main():
         interactions = load_jsonl_safe(LOGS_DIR / "interactions.jsonl", limit=20)
         feedbacks = load_jsonl_safe(LOGS_DIR / "feedback.jsonl", limit=20)
         if interactions or feedbacks:
-            with st.expander("📈 Activité récente & retours utilisateurs (logs anonymisés RGPD)"):
+            with st.expander(" Activité récente & retours utilisateurs (logs anonymisés RGPD)"):
                 if interactions:
                     st.markdown("**Dernières interactions anonymisées (`logs/interactions.jsonl`)**")
                     st.dataframe(pd.DataFrame(interactions), hide_index=True, width="stretch")
