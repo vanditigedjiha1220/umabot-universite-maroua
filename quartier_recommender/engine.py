@@ -220,7 +220,8 @@ class QuartierRecommender:
             )
             if candidats:
                 resultat.message += (
-                    f" {len(candidats)} quartier(s) candidat(s) sont en cours de vérification."
+                    f" {len(candidats)} quartier(s) sont répertoriés comme pistes et "
+                    "restent à vérifier avant toute recommandation."
                 )
             return resultat
 

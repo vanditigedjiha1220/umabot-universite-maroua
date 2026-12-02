@@ -21,7 +21,11 @@ import re
 
 import pandas as pd
 
-from modules_specialises import recommander_cite, recommander_filieres
+from modules_specialises import (
+    recommander_cite,
+    recommander_filieres,
+    repondre_identite_uma,
+)
 from rag_engine import UMaBotRAG
 
 
@@ -232,6 +236,23 @@ class UMaBotPipeline:
                 "contexts": [],
                 "needs_escalation": False,
                 "answered_from_corpus": False,
+            }
+            if log_event:
+                self._log_interaction(result)
+            return result
+
+        identity_answer = repondre_identite_uma(clean_q)
+        if identity_answer:
+            result = {
+                "question": clean_q,
+                "intent": "QUESTION_DOCUMENTAIRE",
+                "confidence": 1.0,
+                "route": "identite_institutionnelle",
+                "answer": identity_answer["answer"],
+                "sources": self._enrich_doc_ids(identity_answer["sources"]),
+                "contexts": [],
+                "needs_escalation": False,
+                "answered_from_corpus": True,
             }
             if log_event:
                 self._log_interaction(result)

@@ -36,6 +36,33 @@ def _get_quartier_recommender():
     return QuartierRecommender.from_csv(str(QUARTIERS_CSV), CAMPUS_QUARTIERS)
 
 
+UMA_IDENTITY_QUESTION = re.compile(
+    r"^\s*(?:"
+    r"(?:qu['’]est[- ]ce que|c['’]est quoi|que signifie|que veut dire|"
+    r"que repr[ée]sente|quelle est la signification de|d[ée]finis(?:-moi)?|"
+    r"pr[ée]sente(?:-moi)?|parle[- ]moi de)\s+"
+    r"(?:l['’]\s*)?(?:uma|universit[ée]\s+de\s+maroua)"
+    r"|(?:l['’]\s*)?(?:uma|universit[ée]\s+de\s+maroua)\s*,?\s+"
+    r"(?:c['’]est quoi|que signifie)"
+    r")\s*[?.!]*\s*$",
+    flags=re.IGNORECASE,
+)
+
+
+def repondre_identite_uma(question):
+    if not UMA_IDENTITY_QUESTION.match(str(question or "")):
+        return None
+    return {
+        "answer": (
+            "UMa signifie **Université de Maroua**. C’est une université publique "
+            "camerounaise située dans la région de l’Extrême-Nord. Elle a été créée "
+            "le 9 août 2008 par le décret présidentiel n° 2008/280 et compte sept "
+            "établissements répartis entre Maroua, Kaélé et Kousséri. **[UMA-0095]**"
+        ),
+        "sources": ["UMA-0095"],
+    }
+
+
 ESTABLISHMENT_CAMPUS = {
     "FALSH": {
         "nom": "Faculté des Arts, Lettres et Sciences Humaines (FALSH)",
