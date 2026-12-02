@@ -251,7 +251,10 @@ def main():
         use_llm = st.toggle(
             "Réponse reformulée",
             value=True,
-            help="Le modèle disponible reformule les informations des sources et cite les documents utilisés.",
+            help=(
+                "Le modèle disponible reformule les informations des sources. "
+                "S'il est indisponible, une réponse directe fondée sur les passages pertinents est utilisée."
+            ),
         )
         if not use_llm:
             st.info("Réponses directes fondées sur les documents")

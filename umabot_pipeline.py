@@ -386,6 +386,17 @@ class UMaBotPipeline:
                         "needs_escalation": True,
                         "generation_mode": "preuves_insuffisantes",
                     })
+                elif not rag_res["answered_from_corpus"] and not gap_reason:
+                    fallback_res = self._fallback_extractive(
+                        interpreted_q, passages, "mode_extractif"
+                    )
+                    if fallback_res["answered_from_corpus"]:
+                        rag_res.update(fallback_res)
+                        rag_res["generation_mode"] = "extractif"
+                        rag_res["generation_warning"] = (
+                            "La synthèse du modèle n'est pas disponible ou suffisamment étayée ; "
+                            "une réponse directe appuyée sur les documents est affichée."
+                        )
             elif gap_reason:
                 rag_res = {
                     "question": interpreted_q,
@@ -467,7 +478,7 @@ class UMaBotPipeline:
 
     def _fallback_extractive(self, question, passages, reason=""):
         max_dense = max((p["dense_score"] for p in passages), default=0.0)
-        if not passages or max_dense < self.rag.min_dense_score:
+        if not passages:
             return {
                 "question": question,
                 "answer": (
@@ -479,6 +490,42 @@ class UMaBotPipeline:
                 "needs_escalation": True,
                 "max_dense_score": max_dense,
                 "sources": self.rag.deduplicate_sources(passages[:2]),
+                "contexts": [p["text"] for p in passages],
+            }
+
+        roster_answer = self.rag._institution_roster_answer(question, passages)
+        if roster_answer:
+            return {
+                "question": question,
+                "answer": roster_answer,
+                "answered_from_corpus": True,
+                "needs_escalation": False,
+                "max_dense_score": max_dense,
+                "sources": self.rag.deduplicate_sources(passages),
+                "contexts": [p["text"] for p in passages],
+            }
+
+        decree_answer = self.rag._university_decree_answer(question, passages)
+        if decree_answer:
+            return {
+                "question": question,
+                "answer": decree_answer,
+                "answered_from_corpus": True,
+                "needs_escalation": False,
+                "max_dense_score": max_dense,
+                "sources": self.rag.deduplicate_sources(passages),
+                "contexts": [p["text"] for p in passages],
+            }
+
+        institution_answer = self.rag._institution_fact_answer(question, passages)
+        if institution_answer:
+            return {
+                "question": question,
+                "answer": institution_answer,
+                "answered_from_corpus": True,
+                "needs_escalation": False,
+                "max_dense_score": max_dense,
+                "sources": self.rag.deduplicate_sources(passages),
                 "contexts": [p["text"] for p in passages],
             }
 
@@ -543,82 +590,24 @@ class UMaBotPipeline:
                         "contexts": [p["text"] for p in passages],
                     }
 
-        # Extraction sémantique phrase par phrase sur les meilleurs passages récupérés
-        candidates = []
-        seen_sent = set()
-        for p in passages[:4]:
-            doc_id = p["doc_id"]
-            title = p.get("title", "")
-            raw_parts = re.split(r"(?<=[.!?])\s+|\n+", p["text"])
-            for part in raw_parts:
-                sent = re.sub(r"\s+", " ", part).strip()
-                if len(sent) < 25 or sent in seen_sent:
-                    continue
-                seen_sent.add(sent)
-                candidates.append((sent, doc_id, title, p["score"]))
-
-        if not candidates:
-            top = passages[0]
+        fallback_answer = self.rag._extractive_fallback(question, passages)
+        if not fallback_answer:
             return {
                 "question": question,
-                "answer": f"D'après **{top.get('title', top['doc_id'])}** [{top['doc_id']}] :\n\n{top['text'][:500]}",
-                "answered_from_corpus": True,
-                "needs_escalation": False,
+                "answer": (
+                    "Les passages retrouvés ne permettent pas d'extraire une réponse suffisamment "
+                    "fiable. Vous pouvez préciser votre question ou contacter le service concerné."
+                ),
+                "answered_from_corpus": False,
+                "needs_escalation": True,
                 "max_dense_score": max_dense,
                 "sources": self.rag.deduplicate_sources(passages),
                 "contexts": [p["text"] for p in passages],
             }
 
-        wants_details = bool(re.search(r"\b(combien|frais|co[ûu]t|montant|tarif|places|dur[ée]e|email|plateforme|adresse|quitus|fcfa)\b", question.lower()))
-        question_terms = {
-            term
-            for term in re.findall(r"[a-zà-ÿ]{3,}", question.lower())
-            if term not in {
-                "quel", "quelle", "quels", "quelles", "quoi", "comment", "pourquoi",
-                "est", "sont", "dans", "pour", "avec", "des", "une", "les", "aux",
-                "sur", "mon", "ma", "mes", "son", "sa", "ses", "université",
-            }
-        }
-
-        def _detail_bonus(text_val):
-            if not wants_details:
-                return 0.0
-            return 0.08 if re.search(r"\d+|fcfa|http|@", text_val.lower()) else 0.0
-
-        def _question_overlap(text_val):
-            if not question_terms:
-                return 0.0
-            sentence_terms = set(re.findall(r"[a-zà-ÿ]{3,}", text_val.lower()))
-            return len(question_terms & sentence_terms) / len(question_terms)
-
-        ranked = sorted(
-            [
-                (
-                    0.6 * _question_overlap(candidates[i][0])
-                    + 0.15 * candidates[i][3]
-                    + _detail_bonus(candidates[i][0])
-                    - min(len(candidates[i][0]), 500) / 5000,
-                    candidates[i][0],
-                    candidates[i][1],
-                    candidates[i][2],
-                )
-                for i in range(len(candidates))
-            ],
-            key=lambda x: x[0],
-            reverse=True,
-        )
-
-        asks_for_steps = bool(re.search(
-            r"\b(comment|démarche|étapes|conditions|quelles sont les pièces)\b",
-            question.lower(),
-        ))
-        chosen = ranked[:2] if asks_for_steps else ranked[:1]
-        lines = ["D'après les documents officiels de l'Université de Maroua :"]
-        lines.extend(f"- {sent} **[{doc_id}]**" for _, sent, doc_id, _title in chosen)
-
         return {
             "question": question,
-            "answer": "\n".join(lines),
+            "answer": fallback_answer,
             "answered_from_corpus": True,
             "needs_escalation": False,
             "max_dense_score": max_dense,

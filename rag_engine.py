@@ -50,6 +50,20 @@ Règles strictes :
 class UMaBotRAG:
     """Pipeline RAG combinant recherche dense et lexicale avec génération configurable."""
 
+    INSTITUTION_ROSTER = (
+        ("FALSH", "Faculté des Arts, Lettres et Sciences Humaines", "faculté"),
+        ("FS", "Faculté des Sciences", "faculté"),
+        ("FSEG", "Faculté des Sciences Économiques et de Gestion", "faculté"),
+        ("FSJP", "Faculté des Sciences Juridiques et Politiques", "faculté"),
+        ("ENS", "École Normale Supérieure de Maroua", "grande école"),
+        ("ENSPM", "École Nationale Supérieure Polytechnique de Maroua", "grande école"),
+        (
+            "ENSMIP",
+            "École Nationale Supérieure des Mines et des Industries Pétrolières",
+            "grande école",
+        ),
+    )
+
     def __init__(
         self,
         index_dir=INDEX_DIR,
@@ -99,6 +113,60 @@ class UMaBotRAG:
         )
 
     @classmethod
+    def _normalize_text(cls, text):
+        return re.sub(r"[^a-z0-9]+", " ", cls._normalize_word(str(text))).strip()
+
+    @classmethod
+    def _is_institution_list_question(cls, question):
+        normalized = cls._normalize_text(question)
+        institution = r"(?:etablissement|faculte|ecole)s?"
+        asks_for_list = re.search(
+            rf"\b(?:quel|quels|quelle|quelles|liste|noms?)\b.{{0,55}}\b{institution}\b",
+            normalized,
+        )
+        institution_of_uma = re.search(
+            rf"\b{institution}\b.{{0,45}}\b(?:uma|universite|maroua)\b",
+            normalized,
+        )
+        asks_for_specific_detail = re.search(
+            r"\b(?:admission|concours|frais|date|dates|formation|formations|filiere|filieres)\b",
+            normalized,
+        )
+        return bool(
+            (asks_for_list or institution_of_uma)
+            and not asks_for_specific_detail
+        )
+
+    @classmethod
+    def _is_university_decree_question(cls, question):
+        normalized = cls._normalize_text(question)
+        return bool(
+            re.search(r"\bdecret\b", normalized)
+            and re.search(r"\b(?:universite|uma|maroua)\b", normalized)
+            and re.search(r"\b(?:cree|creation|creer|fondee|fonde)\b", normalized)
+        )
+
+    @classmethod
+    def _requested_institution_fact(cls, question):
+        normalized = cls._normalize_text(question)
+        codes = [
+            code
+            for code, _name, _kind in cls.INSTITUTION_ROSTER
+            if re.search(rf"\b{re.escape(code.lower())}\b", normalized)
+        ]
+        if len(codes) != 1:
+            return None
+
+        if re.search(r"\b(?:signifie|signification|veut dire|nom complet)\b", normalized):
+            return codes[0], "name"
+        if re.search(
+            r"\b(?:ou se trouve|situe|situee|situes|implantee|localisee)\b",
+            normalized,
+        ):
+            return codes[0], "location"
+        return None
+
+    @classmethod
     def _build_correction_vocab(cls, texts):
         frequencies = {}
         spellings = {}
@@ -132,6 +200,9 @@ class UMaBotRAG:
             "ton", "ta", "tes", "son", "sa", "ses", "les", "des", "une", "aux",
             "sur", "par", "qui", "que", "dont", "vous", "nous", "cela", "cette",
             "tout", "tous", "toute", "toutes", "entre", "apres", "avant",
+            "signifie", "signification", "signifier", "veut", "dire", "situe",
+            "situee", "situes", "implantee", "localisee", "cree", "creation",
+            "decret",
         }
 
         def replace_word(match):
@@ -217,6 +288,59 @@ class UMaBotRAG:
             results.append(chunk)
 
         results.sort(key=lambda item: item["score"], reverse=True)
+
+        if self._is_institution_list_question(question):
+            directory_doc_ids = {
+                chunk["doc_id"]
+                for chunk in self.chunks
+                if "etablissements" in self._normalize_text(chunk.get("title", ""))
+                and "universite de maroua" in self._normalize_text(chunk.get("title", ""))
+            }
+            if directory_doc_ids:
+                page_scores = [
+                    item for item in results if item["doc_id"] in directory_doc_ids
+                ]
+                page_score = max(
+                    (item["score"] for item in page_scores), default=0.0
+                )
+                page_dense_score = max(
+                    (item["dense_score"] for item in page_scores), default=0.0
+                )
+                page_lexical_score = max(
+                    (item["lexical_score"] for item in page_scores), default=0.0
+                )
+                directory_chunks = [
+                    dict(chunk)
+                    for chunk in self.chunks
+                    if chunk["doc_id"] in directory_doc_ids
+                ]
+                for chunk in directory_chunks:
+                    chunk.update({
+                        "score": round(page_score, 4) if page_scores else None,
+                        "dense_score": round(page_dense_score, 4),
+                        "lexical_score": round(page_lexical_score, 4),
+                    })
+                return directory_chunks
+
+        institution_fact = self._requested_institution_fact(question)
+        if institution_fact:
+            code, _ = institution_fact
+            directory_chunks = [
+                dict(chunk)
+                for chunk in self.chunks
+                if "etablissements" in self._normalize_text(chunk.get("title", ""))
+                and re.search(
+                    rf"\b(?:faculte|grande ecole)\s+{re.escape(code.lower())}\b",
+                    self._normalize_text(chunk.get("text", "")),
+                )
+            ]
+            if directory_chunks:
+                for chunk in directory_chunks:
+                    chunk.setdefault("score", None)
+                    chunk.setdefault("dense_score", 0.0)
+                    chunk.setdefault("lexical_score", 0.0)
+                return directory_chunks
+
         return results[:top_k]
 
     @staticmethod
@@ -250,14 +374,28 @@ class UMaBotRAG:
         return sources
 
     def generate(self, question, passages, temperature=0.1):
+        context_limit = (
+            len(passages)
+            if self._is_institution_list_question(question)
+            else 5
+        )
         context_passages = [
-            {**p, "text": p["text"][:1200]} for p in passages[:5]
+            {**p, "text": p["text"][:1200]}
+            for p in passages[:context_limit]
         ]
         context = self.build_context(context_passages)
+        list_instruction = (
+            "Pour cette demande de liste, distingue les quatre facultés des trois grandes "
+            "écoles et donne les sept noms officiels avec leurs sigles, sans en omettre ni en "
+            "inventer. "
+            if self._is_institution_list_question(question)
+            else ""
+        )
         user_message = (
             f"Question exacte de l'utilisateur : {question}\n\n"
             f"Passages récupérés dans le corpus :\n\n{context}\n\n"
             "Évalue d'abord si ces passages répondent précisément à la question. "
+            f"{list_instruction}"
             "Si oui, synthétise et reformule uniquement les faits utiles, en 1 à 3 phrases courtes, "
             "avec les citations exactes. "
             "Si non, ne présente pas les passages : explique que l'information ne peut pas être établie "
@@ -361,6 +499,16 @@ class UMaBotRAG:
 
     def _extractive_fallback(self, question, passages):
         """Produit une réponse directe sans recopier un long passage brut."""
+        roster_answer = self._institution_roster_answer(question, passages)
+        if roster_answer:
+            return roster_answer
+        decree_answer = self._university_decree_answer(question, passages)
+        if decree_answer:
+            return decree_answer
+        institution_answer = self._institution_fact_answer(question, passages)
+        if institution_answer:
+            return institution_answer
+
         wants_details = bool(re.search(
             r"\b(combien|frais|co[ûu]t|montant|tarif|place|dur[ée]e|email|plateforme|adresse|quitus|fcfa)\b",
             question.lower(),
@@ -369,7 +517,22 @@ class UMaBotRAG:
             r"\b(comment|démarche|étapes|conditions|quelles sont les pièces)\b",
             question.lower(),
         ))
-        question_terms = set(re.findall(r"[a-zà-ÿ]{3,}", question.lower()))
+        question_terms = {
+            term
+            for term in self._normalize_text(question).split()
+            if term not in {
+                "quel", "quels", "quelle", "quelles", "quoi", "comment", "pourquoi",
+                "quand", "combien", "est", "sont", "avec", "dans", "pour", "sans",
+                "plus", "moins", "faire", "avoir", "mon", "ma", "mes", "ton", "ta",
+                "tes", "son", "sa", "ses", "les", "des", "une", "aux", "sur", "par",
+                "qui", "que", "dont", "vous", "nous", "cela", "cette", "tout", "tous",
+                "toute", "toutes", "entre", "apres", "avant", "a", "au", "aux",
+                "de", "des", "du", "la", "le", "l", "et", "en", "par", "sur",
+                "un", "une", "ce", "ces", "est",
+            }
+        }
+        if not question_terms:
+            return None
         seen = set()
         candidates = []
 
@@ -380,16 +543,18 @@ class UMaBotRAG:
                 if len(sentence) < 25 or sentence in seen:
                     continue
                 seen.add(sentence)
-                sentence_terms = set(re.findall(r"[a-zà-ÿ]{3,}", sentence.lower()))
+                sentence_terms = set(self._normalize_text(sentence).split())
                 overlap = len(question_terms & sentence_terms) / max(len(question_terms), 1)
+                if len(question_terms & sentence_terms) < min(2, len(question_terms)):
+                    continue
+                if overlap < 0.3:
+                    continue
                 detail_bonus = 0.12 if wants_details and re.search(r"\d+|fcfa|http|@", sentence, re.I) else 0.0
                 score = 0.75 * overlap + detail_bonus - min(len(sentence), 500) / 5000
                 candidates.append((score, sentence, passage["doc_id"]))
 
         if not candidates:
-            top = passages[0]
-            snippet = re.sub(r"\s+", " ", top["text"]).strip()[:350]
-            return f"D'après **{top.get('title', top['doc_id'])}** [{top['doc_id']}] : {snippet}"
+            return None
 
         ranked = sorted(candidates, key=lambda item: item[0], reverse=True)
         chosen = ranked[:2] if asks_steps else ranked[:1]
@@ -397,8 +562,108 @@ class UMaBotRAG:
         lines.extend(f"- {sentence} **[{doc_id}]**" for _, sentence, doc_id in chosen)
         return "\n".join(lines)
 
-    @staticmethod
-    def _generated_answer_is_usable(generated, question, passages):
+    def _institution_roster_answer(self, question, passages):
+        if not self._is_institution_list_question(question):
+            return None
+
+        directory_passages = [
+            passage
+            for passage in passages
+            if "etablissements" in self._normalize_text(passage.get("title", ""))
+        ]
+        if not directory_passages:
+            return None
+
+        context = self._normalize_text(
+            " ".join(passage.get("text", "") for passage in directory_passages)
+        )
+        if not all(
+            self._normalize_text(name) in context
+            and re.search(rf"\b{re.escape(self._normalize_text(code))}\b", context)
+            for code, name, _ in self.INSTITUTION_ROSTER
+        ):
+            return None
+
+        faculties = [
+            f"- **{code}** — {name}"
+            for code, name, kind in self.INSTITUTION_ROSTER
+            if kind == "faculté"
+        ]
+        schools = [
+            f"- **{code}** — {name}"
+            for code, name, kind in self.INSTITUTION_ROSTER
+            if kind == "grande école"
+        ]
+        return (
+            "L’Université de Maroua compte **sept établissements** :\n\n"
+            "**Quatre facultés**\n"
+            + "\n".join(faculties)
+            + "\n\n**Trois grandes écoles**\n"
+            + "\n".join(schools)
+            + "\n\n**[UMA-0023]**"
+        )
+
+    @classmethod
+    def _institution_fact_answer(cls, question, passages):
+        requested_fact = cls._requested_institution_fact(question)
+        if not requested_fact:
+            return None
+        code, fact_type = requested_fact
+        institution = next(
+            (item for item in cls.INSTITUTION_ROSTER if item[0] == code),
+            None,
+        )
+        if not institution:
+            return None
+
+        _code, official_name, _kind = institution
+        relevant_passages = [
+            passage
+            for passage in passages
+            if "etablissements" in cls._normalize_text(passage.get("title", ""))
+            and code.lower() in cls._normalize_text(passage.get("text", "")).split()
+        ]
+        if not relevant_passages:
+            return None
+
+        context = cls._normalize_text(
+            " ".join(passage.get("text", "") for passage in relevant_passages)
+        )
+        if cls._normalize_text(official_name) not in context:
+            return None
+
+        source_id = relevant_passages[0]["doc_id"]
+        if fact_type == "name":
+            return f"**{code}** signifie **{official_name}**. **[{source_id}]**"
+
+        location_match = re.search(
+            rf"\b(maroua|kaele|kousseri)\s+\d{{2}}\s+"
+            rf"(?:faculte|grande ecole)\s+{re.escape(code.lower())}\b",
+            context,
+        )
+        if not location_match:
+            return None
+        display_location = {
+            "maroua": "Maroua",
+            "kaele": "Kaélé",
+            "kousseri": "Kousséri",
+        }[location_match.group(1)]
+        return f"**{code}** est situé à **{display_location}**. **[{source_id}]**"
+
+    def _university_decree_answer(self, question, passages):
+        if not self._is_university_decree_question(question):
+            return None
+        expected_evidence = "decret presidentiel n 2008 280 cree l universite de maroua"
+        for passage in passages:
+            if expected_evidence in self._normalize_text(passage.get("text", "")):
+                return (
+                    "L’Université de Maroua a été créée par le décret présidentiel "
+                    f"n° 2008/280 du 9 août 2008. **[{passage['doc_id']}]**"
+                )
+        return None
+
+    @classmethod
+    def _generated_answer_is_usable(cls, generated, question, passages):
         answer = re.sub(r"\s+", " ", str(generated or "").strip())
         if not answer:
             return False
@@ -414,6 +679,68 @@ class UMaBotRAG:
             return False
 
         answer_without_citations = re.sub(r"\[UMA-\d{4}\]", "", answer, flags=re.IGNORECASE)
+        requested_fact = cls._requested_institution_fact(question)
+        if requested_fact:
+            code, fact_type = requested_fact
+            institution = next(
+                item for item in cls.INSTITUTION_ROSTER if item[0] == code
+            )
+            normalized_answer = cls._normalize_text(answer_without_citations)
+            if not re.search(
+                rf"\b{re.escape(code.lower())}\b", normalized_answer
+            ):
+                return False
+            if fact_type == "name":
+                if cls._normalize_text(institution[1]) not in normalized_answer:
+                    return False
+            else:
+                expected_answer = cls._institution_fact_answer(
+                    question, passages
+                )
+                if not expected_answer:
+                    return False
+                expected_location = re.search(
+                    r"\b(?:maroua|kaele|kousseri)\b",
+                    cls._normalize_text(expected_answer),
+                )
+                if (
+                    not expected_location
+                    or expected_location.group(0) not in normalized_answer
+                ):
+                    return False
+
+        if cls._is_university_decree_question(question):
+            normalized_answer = cls._normalize_text(answer_without_citations)
+            if (
+                "2008 280" not in normalized_answer
+                or "2013 333" in normalized_answer
+            ):
+                return False
+
+        if cls._is_institution_list_question(question):
+            normalized_answer = cls._normalize_text(answer_without_citations)
+            directory_context = cls._normalize_text(
+                " ".join(
+                    passage.get("text", "")
+                    for passage in passages
+                    if "etablissements" in cls._normalize_text(
+                        passage.get("title", "")
+                    )
+                )
+            )
+            if not directory_context:
+                return False
+            for code, name, _ in cls.INSTITUTION_ROSTER:
+                if (
+                    not re.search(
+                        rf"\b{re.escape(cls._normalize_text(code))}\b",
+                        normalized_answer,
+                    )
+                    or cls._normalize_text(name) not in normalized_answer
+                    or cls._normalize_text(name) not in directory_context
+                ):
+                    return False
+
         answer_numbers = set(re.findall(r"\b\d[\d.,/-]*\b", answer_without_citations))
         passage_numbers = set(
             number
@@ -448,7 +775,7 @@ class UMaBotRAG:
                     return False
         return True
 
-    def answer(self, question, top_k=5):
+    def answer(self, question, top_k=5, use_llm=True):
         interpreted_question = self.correct_question(question)
         passages = self.retrieve(interpreted_question, top_k=top_k)
         max_dense = max((p["dense_score"] for p in passages), default=0.0)
@@ -472,10 +799,12 @@ class UMaBotRAG:
                 result["interpreted_question"] = interpreted_question
             return result
 
-        try:
-            generated = self.generate(interpreted_question, passages)
-        except (requests.RequestException, KeyError, TypeError, ValueError):
-            generated = None
+        generated = None
+        if use_llm:
+            try:
+                generated = self.generate(interpreted_question, passages)
+            except (requests.RequestException, KeyError, TypeError, ValueError):
+                generated = None
 
         supported = bool(generated and generated.get("supported"))
         answer = (
@@ -488,29 +817,43 @@ class UMaBotRAG:
         answered_from_corpus = False
         needs_escalation = True
 
+        fallback_answer = self._extractive_fallback(interpreted_question, passages)
+
         if supported and self._generated_answer_is_usable(
             answer, interpreted_question, passages
         ):
             answered_from_corpus = True
             needs_escalation = False
-        elif not generated:
-            answer = (
-                "Je ne peux pas vérifier la cohérence entre votre question et les documents "
-                "pour le moment, car le service de rédaction est indisponible. "
-                "Aucun passage brut n'est présenté comme réponse."
+        elif fallback_answer:
+            answer = fallback_answer
+            answered_from_corpus = True
+            needs_escalation = False
+            generation_mode = "extractif"
+            generation_warning = (
+                "Le modèle de rédaction est indisponible ou n'a pas validé la synthèse ; "
+                "une réponse directe appuyée sur les documents est affichée."
+                if use_llm
+                else "Réponse directe appuyée sur les documents, sans modèle de rédaction."
             )
-            generation_mode = "service_indisponible"
         else:
-            answer = (
-                "Les passages retrouvés ne permettent pas d'établir une réponse suffisamment "
-                "cohérente avec votre question. Je préfère ne pas présenter un extrait hors sujet. "
-                "Vous pouvez préciser votre demande ou contacter le service concerné."
-            )
-            generation_mode = "preuves_insuffisantes"
-            if supported:
-                generation_warning = (
-                    "La synthèse proposée n'a pas passé les contrôles de cohérence avec les sources."
+            if not generated and use_llm:
+                answer = (
+                    "Le modèle de rédaction est indisponible et les passages retrouvés ne permettent "
+                    "pas d'extraire une réponse assez fiable. Vous pouvez préciser votre question ou "
+                    "contacter le service concerné."
                 )
+                generation_mode = "service_indisponible"
+            else:
+                answer = (
+                    "Les passages retrouvés ne permettent pas d'établir une réponse suffisamment "
+                    "cohérente avec votre question. Vous pouvez préciser votre demande ou contacter "
+                    "le service concerné."
+                )
+                generation_mode = "preuves_insuffisantes"
+                if supported:
+                    generation_warning = (
+                        "La synthèse proposée n'a pas passé les contrôles de cohérence avec les sources."
+                    )
 
         result = {
             "question": question,
