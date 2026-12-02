@@ -554,7 +554,43 @@ class UMaBotRAG:
                 candidates.append((score, sentence, passage["doc_id"]))
 
         if not candidates:
-            return None
+            passage_candidates = []
+            for passage in passages:
+                passage_terms = set(
+                    self._normalize_text(passage.get("text", "")).split()
+                )
+                matched_terms = question_terms & passage_terms
+                overlap = len(matched_terms) / len(question_terms)
+                if (
+                    len(matched_terms) < min(2, len(question_terms))
+                    or overlap < 0.3
+                ):
+                    continue
+                passage_candidates.append((
+                    0.75 * overlap + 0.25 * float(passage.get("score") or 0.0),
+                    passage,
+                ))
+
+            if not passage_candidates:
+                return None
+
+            _score, passage = max(passage_candidates, key=lambda item: item[0])
+            excerpt = re.sub(r"\s+", " ", passage["text"]).strip()
+            if len(excerpt) > 800:
+                excerpt = excerpt[:800]
+                last_boundary = max(
+                    excerpt.rfind(". "),
+                    excerpt.rfind("; "),
+                )
+                if last_boundary >= 400:
+                    excerpt = excerpt[:last_boundary + 1]
+                else:
+                    excerpt = excerpt.rsplit(" ", 1)[0].rstrip(" ,;:")
+                    excerpt += "…"
+            return (
+                "Les documents retrouvés indiquent :\n\n"
+                f"> {excerpt}\n\n**[{passage['doc_id']}]**"
+            )
 
         ranked = sorted(candidates, key=lambda item: item[0], reverse=True)
         chosen = ranked[:2] if asks_steps else ranked[:1]
