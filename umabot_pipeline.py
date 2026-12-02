@@ -240,6 +240,23 @@ class UMaBotPipeline:
         nlu = self.classifier.predict(clean_q)
         intent = nlu["intent"]
         confidence = nlu["confidence"]
+        low_confidence = bool(nlu.get("low_confidence", confidence < 0.45))
+
+        institution_terms = re.search(
+            r"\b(?:uma|universit[ée]\s+de\s+maroua|umabot)\b",
+            clean_q,
+            flags=re.IGNORECASE,
+        )
+
+        # A low-confidence "HORS_PERIMETRE" label must not block an otherwise
+        # plausible question. Let the corpus retrieval determine whether to answer.
+        if intent == "HORS_PERIMETRE" and self.rag is not None and (
+            low_confidence or institution_terms
+        ):
+            intent = "QUESTION_DOCUMENTAIRE"
+            confidence = max(confidence, 0.45)
+            nlu["intent"] = intent
+            nlu["confidence"] = confidence
 
         # Garde-fou : si l'utilisateur mentionne explicitement un Bac/série avec demande d'orientation
         # ou une cité/logement avec faible confiance, on laisse le classificateur mais on surveille.

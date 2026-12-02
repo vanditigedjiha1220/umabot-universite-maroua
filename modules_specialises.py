@@ -9,6 +9,31 @@ n'est inventée.
 """
 
 import re
+from pathlib import Path
+
+from quartier_recommender import (
+    CampusInfo,
+    InMemoryCampusProvider,
+    QuartierRecommender,
+)
+
+
+PROJECT = Path(__file__).resolve().parent
+QUARTIERS_CSV = PROJECT / "data" / "quartiers.csv"
+
+CAMPUS_QUARTIERS = InMemoryCampusProvider([
+    CampusInfo("campus_kongola", "Campus principal Kongola–Djoulgouf–Kodek", "Maroua", True, "operationnel",
+               ("FALSH", "FS", "FSEG", "FSJP", "ENS")),
+    CampusInfo("campus_enspm_maroua", "ENSPM — site de Maroua", "Maroua", True, "operationnel", ("ENSPM",)),
+    CampusInfo("campus_enspm_kousseri", "ENSPM — département MCHP", "Kousséri", True, "operationnel", ("ENSPM",)),
+    CampusInfo("campus_ensmip_kaele", "ENSMIP — site de Kaélé", "Kaélé", True, "operationnel", ("ENSMIP",)),
+])
+
+
+def _get_quartier_recommender():
+    if not QUARTIERS_CSV.exists():
+        return None
+    return QuartierRecommender.from_csv(str(QUARTIERS_CSV), CAMPUS_QUARTIERS)
 
 
 ESTABLISHMENT_CAMPUS = {
@@ -216,6 +241,52 @@ def recommander_cite(question):
     lower = question.lower()
     sources = ["UMA-0095", "UMA-0096", "UMA-0106", "UMA-0107", "UMA-0108"]
 
+    budget_match = re.search(
+        r"\b(?:budget|loyer)\s*(?:maximum|max|jusqu['’]?[a-z]*|<=?|:)?\s*"
+        r"(\d[\d\s]*)\s*(?:xaf|fcfa|frs)?",
+        question,
+        flags=re.IGNORECASE,
+    )
+    budget = None
+    if budget_match:
+        try:
+            budget = int(re.sub(r"\s+", "", budget_match.group(1)))
+        except ValueError:
+            budget = None
+
+    quartier_lines = []
+    moteur_quartiers = _get_quartier_recommender()
+    if moteur_quartiers is not None:
+        if est_code:
+            resultats = moteur_quartiers.recommander_pour_etablissement(
+                est_code,
+                budget_max_xaf=budget,
+                limite=5,
+            )
+        else:
+            campus_id = "campus_kongola"
+            if "kaélé" in lower or "kaele" in lower:
+                campus_id = "campus_ensmip_kaele"
+            elif "kousséri" in lower or "kousseri" in lower:
+                campus_id = "campus_enspm_kousseri"
+            resultats = [
+                moteur_quartiers.recommander(
+                    campus_id,
+                    budget_max_xaf=budget,
+                    limite=5,
+                )
+            ]
+
+        if resultats:
+            quartier_lines.append("\n**Recommandation de quartiers — module vérifié**")
+            for resultat in resultats:
+                quartier_lines.append(f"- {resultat.message}")
+                if resultat.recommandations:
+                    for reco in resultat.recommandations:
+                        quartier_lines.append(
+                            f"  - **{reco.quartier}** ({reco.ville})"
+                        )
+
     lines = []
     if est_code:
         info = ESTABLISHMENT_CAMPUS[est_code]
@@ -242,6 +313,8 @@ def recommander_cite(question):
         "Pour un accompagnement logement adapté à votre campus, veuillez contacter la **DCOU**, le service des œuvres sociales "
         "ou la scolarité de votre établissement (ou le rectorat : rectorat@univ-maroua.cm) [UMA-0096, UMA-0106]."
     )
+    if quartier_lines:
+        lines.extend(quartier_lines)
 
     return {
         "answer": "\n".join(lines),

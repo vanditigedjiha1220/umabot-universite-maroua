@@ -9,6 +9,8 @@ Exécution test :
 import argparse
 import json
 import os
+import re
+import difflib
 from pathlib import Path
 
 import faiss
@@ -146,7 +148,9 @@ class UMaBotRAG:
         user_message = (
             f"Contexte documentaire officiel :\n\n{context}\n\n"
             f"Question de l'utilisateur : {question}\n\n"
-            "Réponds en t'appuyant uniquement sur le contexte ci-dessus et cite les identifiants [UMA-xxxx]."
+            "Réponds en français avec une synthèse claire en 2 à 5 phrases courtes. "
+            "Ne copie pas un paragraphe ou un passage entier. Reformule les informations utiles, "
+            "cite les identifiants [UMA-xxxx] des sources utilisées et ne dépasse pas 220 mots."
         )
         payload = {
             "model": self.llm_model,
@@ -165,6 +169,85 @@ class UMaBotRAG:
         response.raise_for_status()
         data = response.json()
         return data["message"]["content"].strip()
+
+    def _extractive_fallback(self, question, passages):
+        """Produit une réponse directe sans recopier un long passage brut."""
+        wants_details = bool(re.search(
+            r"\b(combien|frais|co[ûu]t|montant|tarif|place|dur[ée]e|email|plateforme|adresse|quitus|fcfa)\b",
+            question.lower(),
+        ))
+        asks_steps = bool(re.search(
+            r"\b(comment|démarche|étapes|conditions|quelles sont les pièces)\b",
+            question.lower(),
+        ))
+        question_terms = set(re.findall(r"[a-zà-ÿ]{3,}", question.lower()))
+        seen = set()
+        candidates = []
+
+        for passage in passages:
+            raw_parts = re.split(r"(?<=[.!?])\s+|\n+", passage["text"])
+            for part in raw_parts:
+                sentence = re.sub(r"\s+", " ", part).strip()
+                if len(sentence) < 25 or sentence in seen:
+                    continue
+                seen.add(sentence)
+                sentence_terms = set(re.findall(r"[a-zà-ÿ]{3,}", sentence.lower()))
+                overlap = len(question_terms & sentence_terms) / max(len(question_terms), 1)
+                detail_bonus = 0.12 if wants_details and re.search(r"\d+|fcfa|http|@", sentence, re.I) else 0.0
+                score = 0.75 * overlap + detail_bonus - min(len(sentence), 500) / 5000
+                candidates.append((score, sentence, passage["doc_id"]))
+
+        if not candidates:
+            top = passages[0]
+            snippet = re.sub(r"\s+", " ", top["text"]).strip()[:350]
+            return f"D'après **{top.get('title', top['doc_id'])}** [{top['doc_id']}] : {snippet}"
+
+        ranked = sorted(candidates, key=lambda item: item[0], reverse=True)
+        chosen = ranked[:2] if asks_steps else ranked[:1]
+        lines = ["D'après les documents officiels de l'Université de Maroua :"]
+        lines.extend(f"- {sentence} **[{doc_id}]**" for _, sentence, doc_id in chosen)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _generated_answer_is_usable(generated, question, passages):
+        answer = re.sub(r"\s+", " ", str(generated or "").strip())
+        if not answer:
+            return False
+        if len(answer.split()) > 260:
+            return False
+        citations = set(re.findall(r"\[UMA-\d{4}\]", answer))
+        if not citations:
+            return False
+        source_ids = {f"[{passage['doc_id']}]" for passage in passages[:3]}
+        if not citations.issubset(source_ids):
+            return False
+        if re.search(r"Contexte documentaire officiel|Question de l'utilisateur|Voici les extraits", answer, re.I):
+            return False
+
+        normalized_answer = re.sub(r"[^a-zà-ÿ0-9]+", " ", answer.lower())
+        normalized_answer = re.sub(r"\s+", " ", normalized_answer).strip()
+        for passage in passages[:3]:
+            passage_text = re.sub(r"\s+", " ", passage["text"][:800])
+            normalized_passage = re.sub(r"[^a-zà-ÿ0-9]+", " ", passage_text.lower())
+            normalized_passage = re.sub(r"\s+", " ", normalized_passage).strip()
+            if not normalized_passage:
+                continue
+            similarity = difflib.SequenceMatcher(
+                None,
+                normalized_answer,
+                normalized_passage,
+            ).ratio()
+            if similarity >= 0.78:
+                return False
+            if len(normalized_answer) >= 80:
+                longest_match = difflib.SequenceMatcher(
+                    None,
+                    normalized_answer,
+                    normalized_passage,
+                ).find_longest_match().size
+                if longest_match >= 100:
+                    return False
+        return True
 
     def answer(self, question, top_k=5):
         passages = self.retrieve(question, top_k=top_k)
@@ -186,7 +269,13 @@ class UMaBotRAG:
                 "contexts": [p["text"] for p in passages],
             }
 
-        generated = self.generate(question, passages)
+        try:
+            generated = self.generate(question, passages)
+        except (requests.RequestException, KeyError, TypeError, ValueError):
+            generated = ""
+
+        if not self._generated_answer_is_usable(generated, question, passages):
+            generated = self._extractive_fallback(question, passages)
         return {
             "question": question,
             "answer": generated,
