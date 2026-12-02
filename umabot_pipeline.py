@@ -24,7 +24,6 @@ import pandas as pd
 from modules_specialises import (
     recommander_cite,
     recommander_filieres,
-    repondre_identite_uma,
 )
 from rag_engine import DEFAULT_LLM_PROVIDER, UMaBotRAG
 
@@ -265,48 +264,18 @@ class UMaBotPipeline:
                 self._log_interaction(result)
             return result
 
-        identity_answer = repondre_identite_uma(interpreted_q)
-        if identity_answer:
-            result = {
-                "question": clean_q,
-                "intent": "QUESTION_DOCUMENTAIRE",
-                "confidence": 1.0,
-                "route": "identite_institutionnelle",
-                "answer": identity_answer["answer"],
-                "sources": self._enrich_doc_ids(identity_answer["sources"]),
-                "contexts": [],
-                "needs_escalation": False,
-                "answered_from_corpus": True,
-            }
-            if interpreted_q != clean_q:
-                result["interpreted_question"] = interpreted_q
-            if log_event:
-                self._log_interaction(result)
-            return result
-
         nlu = self.classifier.predict(interpreted_q)
         intent = nlu["intent"]
         confidence = nlu["confidence"]
-        low_confidence = bool(nlu.get("low_confidence", confidence < 0.45))
 
-        institution_terms = re.search(
-            r"\b(?:uma|universit[ée]\s+de\s+maroua|umabot)\b",
-            interpreted_q,
-            flags=re.IGNORECASE,
-        )
-
-        # A low-confidence "HORS_PERIMETRE" label must not block an otherwise
-        # plausible question. Let the corpus retrieval determine whether to answer.
-        if intent == "HORS_PERIMETRE" and self.rag is not None and (
-            low_confidence or institution_terms
-        ):
+        # The classifier routes; it does not decide whether corpus evidence exists.
+        # Let retrieval and the grounded model judge document relevance.
+        if intent == "HORS_PERIMETRE" and self.rag is not None:
             intent = "QUESTION_DOCUMENTAIRE"
             confidence = max(confidence, 0.45)
             nlu["intent"] = intent
             nlu["confidence"] = confidence
 
-        # Garde-fou : si l'utilisateur mentionne explicitement un Bac/série avec demande d'orientation
-        # ou une cité/logement avec faible confiance, on laisse le classificateur mais on surveille.
         if intent == "HORS_PERIMETRE":
             result = {
                 "question": clean_q,
@@ -403,7 +372,21 @@ class UMaBotPipeline:
             # QUESTION_DOCUMENTAIRE, QUESTION_ACADEMIQUE, QUESTION_ADMINISTRATIVE
             passages = self.rag.retrieve(interpreted_q, top_k=top_k)
             gap_reason = self._detect_corpus_gap(interpreted_q, passages)
-            if gap_reason:
+            if use_llm:
+                rag_res = self.rag.answer(interpreted_q, top_k=top_k)
+                if gap_reason and rag_res["answered_from_corpus"]:
+                    rag_res.update({
+                        "answer": (
+                            f"Cette information ({gap_reason}) n'est pas disponible dans les documents officiels "
+                            "actuellement intégrés au corpus de l'Université de Maroua. Pour éviter toute erreur ou "
+                            "date non officielle, veuillez contacter le service de la scolarité de votre établissement "
+                            "ou le rectorat (`rectorat@univ-maroua.cm`)."
+                        ),
+                        "answered_from_corpus": False,
+                        "needs_escalation": True,
+                        "generation_mode": "preuves_insuffisantes",
+                    })
+            elif gap_reason:
                 rag_res = {
                     "question": interpreted_q,
                     "answer": (
@@ -418,8 +401,6 @@ class UMaBotPipeline:
                     "sources": self.rag.deduplicate_sources(passages[:2]),
                     "contexts": [p["text"] for p in passages],
                 }
-            elif use_llm:
-                rag_res = self.rag.answer(interpreted_q, top_k=top_k)
             else:
                 rag_res = self._fallback_extractive(
                     interpreted_q, passages, "mode_extractif"
