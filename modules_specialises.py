@@ -22,7 +22,7 @@ PROJECT = Path(__file__).resolve().parent
 QUARTIERS_CSV = PROJECT / "data" / "quartiers.csv"
 
 CAMPUS_QUARTIERS = InMemoryCampusProvider([
-    CampusInfo("campus_kongola", "Campus principal Kongola–Djoulgouf–Kodek", "Maroua", True, "operationnel",
+    CampusInfo("kongola_djoulgouf_kodek", "Campus principal Kongola–Djoulgouf–Kodek", "Maroua", True, "operationnel",
                ("FALSH", "FS", "FSEG", "FSJP", "ENS")),
     CampusInfo("campus_enspm_maroua", "ENSPM — site de Maroua", "Maroua", True, "operationnel", ("ENSPM",)),
     CampusInfo("campus_enspm_kousseri", "ENSPM — département MCHP", "Kousséri", True, "operationnel", ("ENSPM",)),
@@ -261,10 +261,11 @@ def recommander_cite(question):
             resultats = moteur_quartiers.recommander_pour_etablissement(
                 est_code,
                 budget_max_xaf=budget,
+                inclure_candidats=True,
                 limite=5,
             )
         else:
-            campus_id = "campus_kongola"
+            campus_id = "kongola_djoulgouf_kodek"
             if "kaélé" in lower or "kaele" in lower:
                 campus_id = "campus_ensmip_kaele"
             elif "kousséri" in lower or "kousseri" in lower:
@@ -273,18 +274,55 @@ def recommander_cite(question):
                 moteur_quartiers.recommander(
                     campus_id,
                     budget_max_xaf=budget,
+                    inclure_candidats=True,
                     limite=5,
                 )
             ]
 
         if resultats:
-            quartier_lines.append("\n**Recommandation de quartiers — module vérifié**")
+            quartier_lines.append("\n**Résultat du module de quartiers**")
             for resultat in resultats:
                 quartier_lines.append(f"- {resultat.message}")
                 if resultat.recommandations:
+                    quartier_lines.append("  **Quartiers validés :**")
                     for reco in resultat.recommandations:
                         quartier_lines.append(
                             f"  - **{reco.quartier}** ({reco.ville})"
+                        )
+                if resultat.candidats_a_verifier:
+                    quartier_lines.append(
+                        "  **Noms à vérifier, non recommandés** "
+                        f"({resultat.nb_candidats_a_verifier}) : "
+                        + ", ".join(
+                            candidat["quartier"]
+                            for candidat in resultat.candidats_a_verifier
+                        )
+                        + "."
+                    )
+                    quartier_lines.append(
+                        "  Ces noms proviennent de sources documentaires, mais leur proximité "
+                        "avec le campus, les loyers, les trajets, les transports et les services "
+                        "ne sont pas établis. Ils ne constituent pas des recommandations."
+                    )
+                    references = {}
+                    for candidat in resultat.candidats_a_verifier:
+                        for item in candidat["source"].split(";"):
+                            match = re.search(
+                                r"(.+?)\s+-\s+(https://\S+)",
+                                item.strip(),
+                            )
+                            if match:
+                                label = match.group(1).strip()
+                                url = match.group(2).rstrip(".,)")
+                                references.setdefault(url, label)
+                    if references:
+                        quartier_lines.append(
+                            "  **Sources des noms** (elles ne confirment pas leur proximité) : "
+                            + " · ".join(
+                                f"[{label}]({url})"
+                                for url, label in references.items()
+                            )
+                            + "."
                         )
 
     lines = []
@@ -308,9 +346,10 @@ def recommander_cite(question):
     )
 
     lines.append(
-        "\n**Limite importante du corpus** : les documents officiels collectés ne contiennent pas de liste de cités privées, "
-        "de quartiers ou de tarifs de loyers privés (notamment pour Kaélé, Kousséri ou hors cité universitaire à Maroua). "
-        "Pour un accompagnement logement adapté à votre campus, veuillez contacter la **DCOU**, le service des œuvres sociales "
+        "\n**Limite importante** : les documents officiels ne donnent pas de liste validée de quartiers avec "
+        "distances, trajets ou loyers. Les noms éventuels affichés par le module restent des pistes à vérifier. "
+        "Aucune cité privée ni aucun tarif de loyer n'est confirmé par le corpus. Pour un accompagnement logement, "
+        "veuillez contacter la **DCOU**, le service des œuvres sociales "
         "ou la scolarité de votre établissement (ou le rectorat : rectorat@univ-maroua.cm) [UMA-0096, UMA-0106]."
     )
     if quartier_lines:
