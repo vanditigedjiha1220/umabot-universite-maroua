@@ -26,7 +26,7 @@ from modules_specialises import (
     recommander_filieres,
     repondre_identite_uma,
 )
-from rag_engine import UMaBotRAG
+from rag_engine import DEFAULT_LLM_PROVIDER, UMaBotRAG
 
 
 PROJECT = Path(__file__).resolve().parent
@@ -152,6 +152,9 @@ class UMaBotPipeline:
         min_dense_score=0.72,
         confidence_threshold=0.45,
         classifier_backend="transformer",
+        llm_provider=DEFAULT_LLM_PROVIDER,
+        llm_model=None,
+        llm_api_key=None,
     ):
         self.manifest_lookup = load_manifest_lookup()
         if classifier_backend == "transformer":
@@ -162,9 +165,27 @@ class UMaBotPipeline:
                 if load_classifier
                 else None
             )
-            self.rag = UMaBotRAG(min_dense_score=min_dense_score) if load_rag else None
+            self.rag = (
+                UMaBotRAG(
+                    min_dense_score=min_dense_score,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                    llm_api_key=llm_api_key,
+                )
+                if load_rag
+                else None
+            )
         elif classifier_backend == "compact":
-            self.rag = UMaBotRAG(min_dense_score=min_dense_score) if load_rag else None
+            self.rag = (
+                UMaBotRAG(
+                    min_dense_score=min_dense_score,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                    llm_api_key=llm_api_key,
+                )
+                if load_rag
+                else None
+            )
             if load_classifier and self.rag is None:
                 raise ValueError("The compact classifier requires the RAG embedder.")
             if load_classifier:
@@ -203,7 +224,10 @@ class UMaBotPipeline:
                 "answered_from_corpus": False,
             }
 
-        if _is_prompt_injection(clean_q):
+        interpreted_q = (
+            self.rag.correct_question(clean_q) if self.rag is not None else clean_q
+        )
+        if _is_prompt_injection(clean_q) or _is_prompt_injection(interpreted_q):
             result = {
                 "question": clean_q,
                 "intent": "HORS_PERIMETRE",
@@ -241,7 +265,7 @@ class UMaBotPipeline:
                 self._log_interaction(result)
             return result
 
-        identity_answer = repondre_identite_uma(clean_q)
+        identity_answer = repondre_identite_uma(interpreted_q)
         if identity_answer:
             result = {
                 "question": clean_q,
@@ -254,18 +278,20 @@ class UMaBotPipeline:
                 "needs_escalation": False,
                 "answered_from_corpus": True,
             }
+            if interpreted_q != clean_q:
+                result["interpreted_question"] = interpreted_q
             if log_event:
                 self._log_interaction(result)
             return result
 
-        nlu = self.classifier.predict(clean_q)
+        nlu = self.classifier.predict(interpreted_q)
         intent = nlu["intent"]
         confidence = nlu["confidence"]
         low_confidence = bool(nlu.get("low_confidence", confidence < 0.45))
 
         institution_terms = re.search(
             r"\b(?:uma|universit[ée]\s+de\s+maroua|umabot)\b",
-            clean_q,
+            interpreted_q,
             flags=re.IGNORECASE,
         )
 
@@ -344,7 +370,7 @@ class UMaBotPipeline:
             }
 
         elif intent == "RECOMMANDATION_FILIERE":
-            mod_res = recommander_filieres(clean_q)
+            mod_res = recommander_filieres(interpreted_q)
             result = {
                 "question": clean_q,
                 "intent": intent,
@@ -359,7 +385,7 @@ class UMaBotPipeline:
             }
 
         elif intent == "RECOMMANDATION_CITE":
-            mod_res = recommander_cite(clean_q)
+            mod_res = recommander_cite(interpreted_q)
             result = {
                 "question": clean_q,
                 "intent": intent,
@@ -375,11 +401,11 @@ class UMaBotPipeline:
 
         else:
             # QUESTION_DOCUMENTAIRE, QUESTION_ACADEMIQUE, QUESTION_ADMINISTRATIVE
-            passages = self.rag.retrieve(clean_q, top_k=top_k)
-            gap_reason = self._detect_corpus_gap(clean_q, passages)
+            passages = self.rag.retrieve(interpreted_q, top_k=top_k)
+            gap_reason = self._detect_corpus_gap(interpreted_q, passages)
             if gap_reason:
                 rag_res = {
-                    "question": clean_q,
+                    "question": interpreted_q,
                     "answer": (
                         f"Cette information ({gap_reason}) n'est pas disponible dans les documents officiels "
                         "actuellement intégrés au corpus de l'Université de Maroua. Pour éviter toute erreur ou "
@@ -393,12 +419,15 @@ class UMaBotPipeline:
                     "contexts": [p["text"] for p in passages],
                 }
             elif use_llm:
-                try:
-                    rag_res = self.rag.answer(clean_q, top_k=top_k)
-                except Exception as exc:
-                    rag_res = self._fallback_extractive(clean_q, passages, str(exc))
+                rag_res = self.rag.answer(interpreted_q, top_k=top_k)
             else:
-                rag_res = self._fallback_extractive(clean_q, passages, "mode_extractif")
+                rag_res = self._fallback_extractive(
+                    interpreted_q, passages, "mode_extractif"
+                )
+                rag_res["generation_mode"] = "extractif"
+                rag_res["generation_warning"] = (
+                    "La rédaction par modèle est désactivée ; une réponse extraite des documents est affichée."
+                )
 
             result = {
                 "question": clean_q,
@@ -412,8 +441,12 @@ class UMaBotPipeline:
                 "max_dense_score": rag_res.get("max_dense_score", 0.0),
                 "needs_escalation": rag_res["needs_escalation"],
                 "answered_from_corpus": rag_res["answered_from_corpus"],
+                "generation_mode": rag_res.get("generation_mode", "deterministe"),
+                "generation_warning": rag_res.get("generation_warning", ""),
             }
 
+        if interpreted_q != clean_q:
+            result["interpreted_question"] = interpreted_q
         if log_event:
             self._log_interaction(result)
         return result

@@ -7,11 +7,11 @@ Lancement :
 """
 
 import json
+import os
 from pathlib import Path
 import time
 
 import pandas as pd
-import requests
 import streamlit as st
 
 from baseline_rules import RuleBasedBaseline
@@ -20,7 +20,7 @@ from modules_specialises import (
     recommander_cite,
     recommander_filieres,
 )
-from rag_engine import DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL
+from rag_engine import DEFAULT_LLM_MODEL
 from umabot_pipeline import (
     UMaBotPipeline,
     enrich_doc_ids,
@@ -94,11 +94,14 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
 @st.cache_resource(show_spinner="Chargement du service d'information...")
-def get_pipeline():
+def get_pipeline(api_key="", llm_model=DEFAULT_LLM_MODEL):
     return UMaBotPipeline(
         load_rag=True,
         load_classifier=True,
         classifier_backend="compact",
+        llm_provider="auto",
+        llm_model=llm_model,
+        llm_api_key=api_key,
     )
 
 
@@ -112,16 +115,16 @@ def get_manifest():
     return load_manifest_lookup()
 
 
-def check_ollama_status():
-    tags_url = DEFAULT_OLLAMA_URL.replace("/api/chat", "/api/tags")
+def get_llm_config():
+    api_key = os.environ.get("GEMINI_API_KEY", "")
+    model = os.environ.get("GEMINI_MODEL", DEFAULT_LLM_MODEL)
     try:
-        resp = requests.get(tags_url, timeout=2)
-        if resp.status_code == 200:
-            models = [m.get("name", "") for m in resp.json().get("models", [])]
-            return True, models
-    except Exception:
+        api_key = api_key or str(st.secrets.get("GEMINI_API_KEY", ""))
+        model = str(st.secrets.get("GEMINI_MODEL", model))
+    except FileNotFoundError:
         pass
-    return False, []
+    model = os.environ.get("GEMINI_MODEL", model)
+    return {"api_key": api_key, "model": model}
 
 
 def load_json_safe(path):
@@ -214,7 +217,7 @@ def init_session():
 
 def handle_user_query(question, pipeline, baseline, use_llm, top_k, compare_baseline):
     st.session_state.messages.append({"role": "user", "content": question, "meta": None})
-    with st.spinner("Analyse de l'intention et recherche dans le corpus officiel..."):
+    with st.spinner("Correction de la question et recherche dans les documents officiels..."):
         t0 = time.perf_counter()
         res = pipeline.answer(question, top_k=top_k, use_llm=use_llm, log_event=True)
         res["latency_s"] = round(time.perf_counter() - t0, 2)
@@ -241,20 +244,16 @@ def main():
         unsafe_allow_html=True,
     )
 
-    ollama_ok, ollama_models = check_ollama_status()
+    llm_config = get_llm_config()
 
     with st.sidebar:
         st.header("Options")
         use_llm = st.toggle(
-            "Réponse rédigée",
-            value=False,
-            help="Active une reformulation automatique lorsqu’elle est disponible.",
+            "Réponse reformulée",
+            value=True,
+            help="Le modèle disponible reformule les informations des sources et cite les documents utilisés.",
         )
-        if use_llm and not ollama_ok:
-            st.warning("Le mode rédigé n’est pas disponible pour le moment.")
-        elif ollama_ok and use_llm:
-            st.success("Mode rédigé disponible")
-        elif ollama_ok:
+        if not use_llm:
             st.info("Réponses directes fondées sur les documents")
 
         top_k = st.slider("Nombre de sources consultées", min_value=3, max_value=8, value=5)
@@ -307,6 +306,11 @@ def main():
                 st.markdown(msg["content"])
 
                 if meta:
+                    interpreted_question = meta.get("interpreted_question")
+                    if interpreted_question:
+                        st.caption(f"Question comprise comme : {interpreted_question}")
+                    if meta.get("generation_warning"):
+                        st.warning(meta["generation_warning"])
                     render_sources(meta.get("sources", []))
                     render_contexts(meta.get("contexts", []))
 
@@ -384,7 +388,9 @@ def main():
         query_to_run = user_input or st.session_state.pending_question
         if query_to_run:
             st.session_state.pending_question = None
-            pipeline = get_pipeline()
+            pipeline = get_pipeline(
+                llm_config["api_key"], llm_config["model"]
+            )
             baseline = get_baseline() if compare_baseline else None
             handle_user_query(query_to_run, pipeline, baseline, use_llm, top_k, compare_baseline)
             st.rerun()

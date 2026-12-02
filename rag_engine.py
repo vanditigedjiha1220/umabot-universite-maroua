@@ -1,5 +1,5 @@
 """
-UMaBot - Moteur RAG (Récupération hybride FAISS + TF-IDF et génération Ollama)
+UMaBot - Moteur RAG hybride FAISS + TF-IDF, avec génération Gemini ou Ollama
 Université de Maroua
 
 Exécution test :
@@ -11,7 +11,9 @@ import json
 import os
 import re
 import difflib
+import unicodedata
 from pathlib import Path
+from urllib.parse import quote
 
 import faiss
 import numpy as np
@@ -25,31 +27,48 @@ PROJECT = Path(__file__).resolve().parent
 INDEX_DIR = PROJECT / "data" / "index"
 
 DEFAULT_OLLAMA_URL = os.environ.get("UMABOT_OLLAMA_URL", "http://localhost:11434/api/chat")
-DEFAULT_OLLAMA_MODEL = os.environ.get("UMABOT_LLM_MODEL", "qwen2.5-coder:3b")
+DEFAULT_OLLAMA_MODEL = os.environ.get(
+    "UMABOT_OLLAMA_MODEL",
+    os.environ.get("UMABOT_LLM_MODEL", "qwen2.5-coder:3b"),
+)
+DEFAULT_LLM_PROVIDER = os.environ.get("UMABOT_LLM_PROVIDER", "auto").lower()
+DEFAULT_LLM_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+DEFAULT_GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-SYSTEM_PROMPT = """Tu es UMaBot, l'assistant documentaire officiel de l'Université de Maroua (Cameroun).
+SYSTEM_PROMPT = """Tu es UMaBot, l'assistant documentaire de l'Université de Maroua (Cameroun).
 
 Règles strictes :
-1. Réponds UNIQUEMENT en français et EXCLUSIVEMENT à partir des extraits documentaires fournis dans le contexte.
-2. N'invente JAMAIS de montants, de dates, de procédures, de filières ou de contacts qui ne figurent pas explicitement dans les extraits.
-3. Si les extraits ne contiennent pas la réponse ou sont insuffisants, dis-le clairement (« Cette information n'est pas disponible dans les documents officiels du corpus actuel ») et oriente l'utilisateur vers la scolarité de l'établissement concerné ou le rectorat (rectorat@univ-maroua.cm).
-4. Cite systématiquement les identifiants des sources utilisées entre crochets, par exemple [UMA-0027].
-5. Sois clair, structuré et concis."""
+1. Réponds en français, directement à la question, en reformulant les faits utiles plutôt qu'en recopiant les extraits.
+2. Utilise exclusivement les informations explicites du contexte. N'invente ni montant, date, procédure, filière, nom ni contact.
+3. Si le contexte ne permet pas de répondre précisément, dis quelle information manque et conseille de vérifier auprès du service concerné.
+4. Cite chaque affirmation factuelle avec l'identifiant exact de sa source, par exemple [UMA-0027]. N'invente jamais d'identifiant.
+5. Sois précis, naturel et concis. Pour une question simple, réponds en 1 à 3 phrases."""
 
 
 class UMaBotRAG:
-    """Pipeline RAG combinant recherche dense (FAISS), score lexical (TF-IDF) et génération locale Ollama."""
+    """Pipeline RAG combinant recherche dense et lexicale avec génération configurable."""
 
     def __init__(
         self,
         index_dir=INDEX_DIR,
         ollama_url=DEFAULT_OLLAMA_URL,
-        llm_model=DEFAULT_OLLAMA_MODEL,
+        llm_provider=DEFAULT_LLM_PROVIDER,
+        llm_model=None,
+        llm_api_key=None,
         min_dense_score=0.72,
     ):
         self.index_dir = Path(index_dir)
         self.ollama_url = ollama_url
-        self.llm_model = llm_model
+        self.llm_provider = llm_provider
+        if self.llm_provider not in {"auto", "gemini", "ollama"}:
+            raise ValueError(f"Unknown LLM provider: {self.llm_provider}")
+        if llm_model:
+            self.llm_model = llm_model
+        elif self.llm_provider == "ollama":
+            self.llm_model = DEFAULT_OLLAMA_MODEL
+        else:
+            self.llm_model = DEFAULT_LLM_MODEL
+        self.llm_api_key = llm_api_key or os.environ.get("GEMINI_API_KEY", "")
         self.min_dense_score = min_dense_score
 
         config_path = self.index_dir / "index_config.json"
@@ -68,6 +87,94 @@ class UMaBotRAG:
         ]
         self.vectorizer = TfidfVectorizer(ngram_range=(1, 2), min_df=1)
         self.tfidf_matrix = self.vectorizer.fit_transform(corpus_texts)
+        self._correction_vocab = self._build_correction_vocab(corpus_texts)
+
+    @staticmethod
+    def _normalize_word(word):
+        return "".join(
+            char for char in unicodedata.normalize("NFD", word.lower())
+            if not unicodedata.combining(char)
+        )
+
+    @classmethod
+    def _build_correction_vocab(cls, texts):
+        frequencies = {}
+        spellings = {}
+        for text in texts:
+            for word in re.findall(r"[a-zà-ÿ]{4,}", text, flags=re.IGNORECASE):
+                normalized = cls._normalize_word(word)
+                frequencies[normalized] = frequencies.get(normalized, 0) + 1
+                variants = spellings.setdefault(normalized, {})
+                variants[word.lower()] = variants.get(word.lower(), 0) + 1
+
+        return {
+            normalized: max(
+                variants,
+                key=lambda word: (
+                    variants[word],
+                    sum(unicodedata.combining(char) == 0 and ord(char) > 127 for char in word),
+                ),
+            )
+            for normalized, variants in spellings.items()
+            if frequencies[normalized] >= 2
+        }
+
+    def correct_question(self, question):
+        """Correct obvious spelling errors using only recurring words in the UMa corpus."""
+        vocab = self._correction_vocab
+        normalized_vocab = tuple(vocab)
+        question_words = {
+            "quel", "quels", "quelle", "quelles", "quoi", "comment", "pourquoi",
+            "quand", "combien", "est", "sont", "avec", "dans", "pour", "sans",
+            "plus", "moins", "faire", "avoir", "etre", "être", "mon", "ma", "mes",
+            "ton", "ta", "tes", "son", "sa", "ses", "les", "des", "une", "aux",
+            "sur", "par", "qui", "que", "dont", "vous", "nous", "cela", "cette",
+            "tout", "tous", "toute", "toutes", "entre", "apres", "avant",
+        }
+
+        def replace_word(match):
+            word = match.group(0)
+            normalized = self._normalize_word(word)
+            if (
+                normalized in vocab
+                or normalized in question_words
+                or word.isupper()
+                or len(normalized) < 5
+            ):
+                return word
+
+            cutoff = 0.78 if len(normalized) <= 7 else 0.84
+            candidate_words = [
+                candidate for candidate in normalized_vocab
+                if abs(len(candidate) - len(normalized)) <= 2
+            ]
+            matches = difflib.get_close_matches(
+                normalized, candidate_words, n=2, cutoff=cutoff
+            )
+            if not matches:
+                return word
+
+            best = matches[0]
+            best_ratio = difflib.SequenceMatcher(None, normalized, best).ratio()
+            if len(matches) > 1:
+                second_ratio = difflib.SequenceMatcher(None, normalized, matches[1]).ratio()
+                same_word_form = (
+                    best.rstrip("s") == matches[1].rstrip("s")
+                    or best.rstrip("e") == matches[1].rstrip("e")
+                )
+                if best_ratio - second_ratio < 0.04 and not same_word_form:
+                    return word
+
+            max_edits = 1 if len(normalized) <= 7 else 2
+            if max(len(normalized), len(best)) * (1 - best_ratio) > max_edits:
+                return word
+
+            replacement = vocab[best]
+            if word[:1].isupper():
+                replacement = replacement.capitalize()
+            return replacement
+
+        return re.sub(r"[a-zà-ÿ]{4,}", replace_word, str(question), flags=re.IGNORECASE)
 
     @staticmethod
     def _load_meta(path):
@@ -148,27 +255,86 @@ class UMaBotRAG:
         user_message = (
             f"Contexte documentaire officiel :\n\n{context}\n\n"
             f"Question de l'utilisateur : {question}\n\n"
-            "Réponds en français avec une synthèse claire en 2 à 5 phrases courtes. "
-            "Ne copie pas un paragraphe ou un passage entier. Reformule les informations utiles, "
-            "cite les identifiants [UMA-xxxx] des sources utilisées et ne dépasse pas 220 mots."
+            "Réponds directement à la question par une synthèse claire et naturelle, en 1 à 3 phrases "
+            "(maximum 120 mots). Reformule les faits utiles sans recopier les passages. "
+            "N'ajoute aucun fait absent du contexte. Cite les affirmations avec les identifiants exacts "
+            "des sources, au format [UMA-xxxx]. Si la réponse manque, indique-le clairement."
         )
-        payload = {
-            "model": self.llm_model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_message},
-            ],
-            "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_predict": 220,
-                "num_ctx": 2048,
-            },
-        }
-        response = requests.post(self.ollama_url, json=payload, timeout=60)
-        response.raise_for_status()
-        data = response.json()
-        return data["message"]["content"].strip()
+        providers = (
+            ["ollama", "gemini"] if self.llm_provider == "auto"
+            else [self.llm_provider]
+        )
+
+        for provider in providers:
+            if provider == "gemini" and not self.llm_api_key:
+                continue
+
+            if provider == "gemini":
+                url = (
+                    f"{DEFAULT_GEMINI_API_URL}/"
+                    f"{quote(self.llm_model, safe='-_.')}:generateContent"
+                )
+                payload = {
+                    "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_message}]}],
+                    "generationConfig": {
+                        "temperature": temperature,
+                        "maxOutputTokens": 220,
+                    },
+                }
+                headers = {"x-goog-api-key": self.llm_api_key}
+                timeout = 30
+            else:
+                url = self.ollama_url
+                payload = {
+                    "model": (
+                        DEFAULT_OLLAMA_MODEL
+                        if provider == "ollama" and self.llm_provider == "auto"
+                        else self.llm_model
+                    ),
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": user_message},
+                    ],
+                    "stream": False,
+                    "options": {
+                        "temperature": temperature,
+                        "num_predict": 220,
+                        "num_ctx": 2048,
+                    },
+                }
+                headers = None
+                timeout = (2, 60)
+
+            try:
+                response = requests.post(
+                    url, json=payload, headers=headers, timeout=timeout
+                )
+                response.raise_for_status()
+                data = response.json()
+                if provider == "gemini":
+                    candidates = data.get("candidates", [])
+                    if not candidates:
+                        raise ValueError("Gemini returned no answer candidates.")
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    generated = " ".join(
+                        part.get("text", "").strip()
+                        for part in parts
+                        if part.get("text")
+                    ).strip()
+                    if not generated:
+                        raise ValueError("Gemini returned an empty answer.")
+                    return generated
+
+                generated = data["message"]["content"].strip()
+                if not generated:
+                    raise ValueError("Ollama returned an empty answer.")
+                return generated
+            except (requests.RequestException, KeyError, TypeError, ValueError):
+                if self.llm_provider != "auto":
+                    raise
+
+        raise ValueError("Aucun modèle de rédaction n'est actuellement disponible.")
 
     def _extractive_fallback(self, question, passages):
         """Produit une réponse directe sans recopier un long passage brut."""
@@ -224,6 +390,16 @@ class UMaBotRAG:
         if re.search(r"Contexte documentaire officiel|Question de l'utilisateur|Voici les extraits", answer, re.I):
             return False
 
+        answer_without_citations = re.sub(r"\[UMA-\d{4}\]", "", answer, flags=re.IGNORECASE)
+        answer_numbers = set(re.findall(r"\b\d[\d.,/-]*\b", answer_without_citations))
+        passage_numbers = set(
+            number
+            for passage in passages[:3]
+            for number in re.findall(r"\b\d[\d.,/-]*\b", passage["text"][:800])
+        )
+        if not answer_numbers.issubset(passage_numbers):
+            return False
+
         normalized_answer = re.sub(r"[^a-zà-ÿ0-9]+", " ", answer.lower())
         normalized_answer = re.sub(r"\s+", " ", normalized_answer).strip()
         for passage in passages[:3]:
@@ -250,11 +426,12 @@ class UMaBotRAG:
         return True
 
     def answer(self, question, top_k=5):
-        passages = self.retrieve(question, top_k=top_k)
+        interpreted_question = self.correct_question(question)
+        passages = self.retrieve(interpreted_question, top_k=top_k)
         max_dense = max((p["dense_score"] for p in passages), default=0.0)
 
         if not passages or max_dense < self.min_dense_score:
-            return {
+            result = {
                 "question": question,
                 "answer": (
                     "Cette information ne figure pas de manière suffisamment fiable dans les documents "
@@ -268,23 +445,41 @@ class UMaBotRAG:
                 "sources": self.deduplicate_sources(passages[:2]),
                 "contexts": [p["text"] for p in passages],
             }
+            if interpreted_question != question:
+                result["interpreted_question"] = interpreted_question
+            return result
 
+        generation_error = ""
         try:
-            generated = self.generate(question, passages)
-        except (requests.RequestException, KeyError, TypeError, ValueError):
+            generated = self.generate(interpreted_question, passages)
+        except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
             generated = ""
+            generation_error = "aucun modèle n'a pu répondre"
 
-        if not self._generated_answer_is_usable(generated, question, passages):
-            generated = self._extractive_fallback(question, passages)
-        return {
+        generation_mode = "llm"
+        generation_warning = ""
+        if not self._generated_answer_is_usable(generated, interpreted_question, passages):
+            generated = self._extractive_fallback(interpreted_question, passages)
+            generation_mode = "extractif"
+            generation_warning = (
+                "La rédaction automatique n'a pas pu être utilisée"
+                + (f" ({generation_error})" if generation_error else "")
+                + " ; une réponse extraite des documents est affichée."
+            )
+        result = {
             "question": question,
             "answer": generated,
+            "generation_mode": generation_mode,
+            "generation_warning": generation_warning,
             "answered_from_corpus": True,
             "needs_escalation": False,
             "max_dense_score": max_dense,
             "sources": self.deduplicate_sources(passages),
             "contexts": [p["text"] for p in passages],
         }
+        if interpreted_question != question:
+            result["interpreted_question"] = interpreted_question
+        return result
 
 
 def main():
